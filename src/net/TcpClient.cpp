@@ -167,3 +167,26 @@ bool TcpClient::recvData(char* buffer, size_t size) {
 
     return true;
 }
+
+bool TcpClient::recvSome(
+    std::vector<uint8_t>& buffer,
+    size_t maxSize
+) {
+    buffer.resize(maxSize);
+
+    ssize_t received = recv(
+        sockfd_,
+        buffer.data(),
+        buffer.size(),
+        0
+    );
+
+    if (received <= 0) {
+        buffer.clear();
+        return false;
+    }
+
+    buffer.resize(static_cast<size_t>(received));
+
+    return true;
+}

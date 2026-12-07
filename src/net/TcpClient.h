@@ -2,6 +2,8 @@
 #pragma once
 
 #include <string>
+#include <vector>
+#include <cstdint>
 
 class TcpClient {
 public:
@@ -17,6 +19,11 @@ public:
     bool isConnected() const;
 
     bool recvData(char* buffer, size_t size);
+
+    bool recvSome(
+        std::vector<uint8_t>& buffer,
+        size_t maxSize = 4096
+    );
 
 private:
     int sockfd_;

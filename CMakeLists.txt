@@ -11,6 +11,9 @@ add_executable(SimpleRTMP
     src/main.cpp
     src/net/TcpClient.cpp
     src/rtmp/RtmpHandshake.cpp
+    src/rtmp/RtmpClient.cpp
+    src/rtmp/RtmpCommand.cpp
+    src/rtmp/RtmpChunkDecoder.cpp
 )
 
 target_include_directories(SimpleRTMP PRIVATE
