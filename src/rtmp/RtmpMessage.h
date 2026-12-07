@@ -105,8 +105,10 @@ public:
         constexpr size_t chunkSize=128;
         if(body.size()>0xFFFFFF)return {};
         std::vector<uint8_t> out{0x06}; // fmt=0, CSID=6 (video)
-        append24BE(out,timestamp);append24BE(out,static_cast<uint32_t>(body.size()));
-        out.push_back(9);append32LE(out,messageStreamId);
+        append24BE(out,timestamp);
+        append24BE(out,static_cast<uint32_t>(body.size()));
+        out.push_back(9);
+        append32LE(out,messageStreamId);
         size_t offset=0;
         while(offset<body.size()){
             size_t count=std::min(chunkSize,body.size()-offset);

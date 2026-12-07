@@ -55,14 +55,21 @@ bool RtmpClient::createStreamAndPublish(const std::string& streamName) {
 
 bool RtmpClient::publishH264File(const std::string& path) {
     H264Reader reader;
-    if(!reader.open(path)){std::cerr<<"Failed to open H264 file: "<<path<<std::endl;return false;}
-    AvcPacketizer packetizer;std::vector<uint8_t> nalu,sps,pps;std::vector<std::vector<uint8_t>> nalus;
+    if(!reader.open(path)){
+        std::cerr<<"Failed to open H264 file: "<<path<<std::endl;return false;
+    }
+    AvcPacketizer packetizer;
+    std::vector<uint8_t> nalu,sps,pps;
+    std::vector<std::vector<uint8_t>> nalus;
     while(reader.readNext(nalu)){
         uint8_t type=nalu[0]&0x1f;
         if(type==7)sps=nalu;else if(type==8)pps=nalu;
         nalus.push_back(nalu);
     }
-    if(!packetizer.setConfiguration(sps,pps)){std::cerr<<"H264 stream is missing valid SPS/PPS"<<std::endl;return false;}
+    if(!packetizer.setConfiguration(sps,pps)){
+        std::cerr<<"H264 stream is missing valid SPS/PPS"<<std::endl;
+        return false;
+    }
     const auto& info=packetizer.info();
     std::cout<<"H264: "<<info.width<<"x"<<info.height<<", profile "<<unsigned(info.profile)<<", level "<<unsigned(info.level)<<std::endl;
     auto sendPayload=[&](const std::vector<uint8_t>& payload,uint32_t timestamp){
@@ -215,10 +222,10 @@ bool RtmpClient::waitConnectResult() {
 
             // 3. 读取 AMF0 Command Name
             if (!Amf0::readString(
-    message.body,
-    pos,
-    commandName
-)) {
+                message.body,
+                pos,
+                commandName
+            )) {
                 std::cerr << "Invalid AMF0 command name"
                           << std::endl;
                 return false;
