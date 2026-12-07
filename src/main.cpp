@@ -1,8 +1,8 @@
 
 #include "net/TcpClient.h"
+#include "rtmp/RtmpHandshake.h"
 
 #include <iostream>
-#include <string>
 
 int main() {
 
@@ -17,12 +17,14 @@ int main() {
     std::cout << "Connected to SRS!" << std::endl;
     std::cout << "Press Enter to disconnect..." << std::endl;
 
-    std::string input;
-    std::getline(std::cin, input);
+    RtmpHandshake handshake;
 
-    client.close();
+    if (!handshake.perform(client)) {
+        std::cerr << "Handshake failed!" << std::endl;
+        return 1;
+    }
 
-    std::cout << "Disconnected." << std::endl;
+    std::cout << "Ready for RTMP commands!" << std::endl;
 
     return 0;
 }

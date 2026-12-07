@@ -16,6 +16,8 @@ public:
 
     bool isConnected() const;
 
+    bool recvData(char* buffer, size_t size);
+
 private:
     int sockfd_;
     bool connected_;

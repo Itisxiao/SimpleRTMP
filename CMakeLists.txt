@@ -10,6 +10,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_executable(SimpleRTMP
     src/main.cpp
     src/net/TcpClient.cpp
+    src/rtmp/RtmpHandshake.cpp
 )
 
 target_include_directories(SimpleRTMP PRIVATE

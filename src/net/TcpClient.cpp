@@ -129,3 +129,41 @@ void TcpClient::close() {
 bool TcpClient::isConnected() const {
     return connected_;
 }
+
+bool TcpClient::recvData(char* buffer, size_t size) {
+
+    if (!connected_) {
+        return false;
+    }
+
+    size_t totalReceived = 0;
+
+    while (totalReceived < size) {
+
+        ssize_t received = recv(
+            sockfd_,
+            buffer + totalReceived,
+            size - totalReceived,
+            0
+        );
+
+        if (received < 0) {
+
+            if (errno == EINTR) {
+                continue;
+            }
+
+            perror("recv");
+            return false;
+        }
+
+        if (received == 0) {
+            std::cerr << "Server disconnected" << std::endl;
+            return false;
+        }
+
+        totalReceived += static_cast<size_t>(received);
+    }
+
+    return true;
+}
