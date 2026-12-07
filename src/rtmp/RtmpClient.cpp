@@ -6,6 +6,7 @@
 #include "RtmpCommand.h"
 
 #include <iostream>
+#include <iomanip>
 
 bool RtmpClient::connect(
     const std::string& host,
@@ -114,20 +115,50 @@ bool RtmpClient::waitConnectResult() {
 
             // 7. 服务器返回成功结果
             if (commandName == "_result") {
-                // _result arguments: server info (typically null), then info object.
-                if (pos < message.body.size() && message.body[pos++] == 0x05) {
-                    std::string code;
+                std::string code;
+                bool foundCode = false;
+                // Servers commonly return either null + info object, or one
+                // or more info objects directly (SRS includes an extra object).
+                size_t resultPos = pos;
+                if (resultPos < message.body.size() &&
+                    (message.body[resultPos] == 0x05 || message.body[resultPos] == 0x06)) {
+                    ++resultPos;
+                }
+                while (resultPos < message.body.size()) {
                     if (Amf0::readObjectStringProperty(
-                        message.body, pos, "code", code
-                    ) && code == "NetConnection.Connect.Success") {
-                    std::cout << "RTMP connect success!"
-                              << std::endl;
-                    return true;
+                        message.body, resultPos, "code", code
+                    )) {
+                        foundCode = true;
+                        break;
                     }
+                    // Skip any preceding AMF0 object lacking "code" by locating
+                    // the next top-level object after its terminator.
+                    while (resultPos + 2 < message.body.size() &&
+                           !(message.body[resultPos] == 0x00 &&
+                             message.body[resultPos + 1] == 0x00 &&
+                             message.body[resultPos + 2] == 0x09)) {
+                        ++resultPos;
+                    }
+                    if (resultPos + 3 >= message.body.size()) break;
+                    resultPos += 3;
+                }
+                if (foundCode) {
+                    std::cout << "Connect result code: " << code << std::endl;
+                    if (code == "NetConnection.Connect.Success") {
+                        std::cout << "RTMP connect success!" << std::endl;
+                        return true;
+                    }
+                    std::cerr << "Server rejected RTMP connect (code: "
+                              << code << ")" << std::endl;
+                } else {
+                    std::cerr << "Could not parse connect result object. AMF0 body: ";
+                    for (uint8_t byte : message.body) {
+                        std::cerr << std::hex << std::setw(2) << std::setfill('0')
+                                  << static_cast<unsigned>(byte) << ' ';
+                    }
+                    std::cerr << std::dec << std::endl;
                 }
 
-                std::cerr << "RTMP connect was not accepted"
-                          << std::endl;
                 return false;
             }
 
