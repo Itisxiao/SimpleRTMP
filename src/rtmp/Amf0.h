@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -144,31 +145,67 @@ public:
         return true;
     }
 
-
-    // ------------------------------------
-    // 查找字节数据中是否包含指定字符串
-    // ------------------------------------
-    static bool containsText(
+    // Read a string-valued property from an AMF0 Object or ECMA Array.
+    static bool readObjectStringProperty(
         const std::vector<uint8_t>& data,
-        const std::string& text
+        size_t& pos,
+        const std::string& propertyName,
+        std::string& value
     ) {
-        if (text.empty()) {
-            return true;
+        if (pos >= data.size()) return false;
+        const uint8_t marker = data[pos++];
+        if (marker != 0x03 && marker != 0x08) return false;
+
+        uint32_t remaining = 0;
+        if (marker == 0x08) {
+            if (data.size() - pos < 4) return false;
+            remaining = (static_cast<uint32_t>(data[pos]) << 24) |
+                        (static_cast<uint32_t>(data[pos + 1]) << 16) |
+                        (static_cast<uint32_t>(data[pos + 2]) << 8) |
+                         static_cast<uint32_t>(data[pos + 3]);
+            pos += 4;
         }
 
-        if (data.size() < text.size()) {
-            return false;
+        while (pos <= data.size() && data.size() - pos >= 3) {
+            uint16_t nameLength = (static_cast<uint16_t>(data[pos]) << 8) | data[pos + 1];
+            if (nameLength == 0 && data[pos + 2] == 0x09) {
+                pos += 3;
+                return false;
+            }
+            pos += 2;
+            if (data.size() - pos < static_cast<size_t>(nameLength) + 1) return false;
+            std::string name(reinterpret_cast<const char*>(data.data() + pos), nameLength);
+            pos += nameLength;
+            uint8_t valueMarker = data[pos];
+            if (name == propertyName && valueMarker == 0x02) {
+                return readString(data, pos, value);
+            }
+            if (!skipValue(data, pos, valueMarker)) return false;
+            if (marker == 0x08 && remaining > 0 && --remaining == 0) return false;
         }
-
-        auto it = std::search(
-            data.begin(),
-            data.end(),
-            text.begin(),
-            text.end()
-        );
-
-        return it != data.end();
+        return false;
     }
-    
 
+    static bool skipValue(const std::vector<uint8_t>& data, size_t& pos, uint8_t marker) {
+        size_t bytes = 0;
+        switch (marker) {
+            case 0x00: bytes = 8; break; // Number
+            case 0x01: bytes = 1; break; // Boolean
+            case 0x02: {
+                if (data.size() - pos < 3) return false;
+                size_t length = (static_cast<size_t>(data[pos + 1]) << 8) | data[pos + 2];
+                bytes = 3 + length;
+                break;
+            }
+            case 0x05: case 0x06: break; // Null / Undefined
+            case 0x0B: bytes = 10; break; // Date
+            default: return false;
+        }
+        if (data.size() - pos < bytes) return false;
+        pos += bytes;
+        return true;
+    }
+
+
+    // ------------------------------------
 };

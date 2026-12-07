@@ -16,12 +16,7 @@ bool RtmpClient::connect(
         return false;
     }
 
-    // 2. RTMP Handshake
-    if (!handshake_.perform(tcpClient_)) {
-        return false;
-    }
-
-    // 3. 发送 connect 命令
+    // sendConnect() completes the RTMP handshake and validates the response.
     if (!sendConnect()) {
         return false;
     }
@@ -30,6 +25,11 @@ bool RtmpClient::connect(
 }
 
 bool RtmpClient::sendConnect() {
+
+    // Complete the RTMP C0/C1, S0/S1, C2, S2 handshake before sending commands.
+    if (!handshake_.perform(tcpClient_)) {
+        return false;
+    }
 
     auto body = RtmpCommand::createConnectCommand();
 
@@ -48,7 +48,8 @@ bool RtmpClient::sendConnect() {
 
     std::cout << "RTMP connect sent" << std::endl;
 
-    return true;
+    // Sending the command alone is not a completed RTMP connection.
+    return waitConnectResult();
 }
 
 
@@ -113,14 +114,16 @@ bool RtmpClient::waitConnectResult() {
 
             // 7. 服务器返回成功结果
             if (commandName == "_result") {
-
-                if (Amf0::containsText(
-                    message.body,
-                    "NetConnection.Connect.Success"
-                )) {
+                // _result arguments: server info (typically null), then info object.
+                if (pos < message.body.size() && message.body[pos++] == 0x05) {
+                    std::string code;
+                    if (Amf0::readObjectStringProperty(
+                        message.body, pos, "code", code
+                    ) && code == "NetConnection.Connect.Success") {
                     std::cout << "RTMP connect success!"
                               << std::endl;
                     return true;
+                    }
                 }
 
                 std::cerr << "RTMP connect was not accepted"
