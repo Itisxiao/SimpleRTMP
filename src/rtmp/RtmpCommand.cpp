@@ -47,3 +47,21 @@ Amf0::Buffer RtmpCommand::createConnectCommand() {
 
     return body;
 }
+
+Amf0::Buffer RtmpCommand::createCreateStreamCommand() {
+    Amf0::Buffer body;
+    Amf0::writeString(body, "createStream");
+    Amf0::writeNumber(body, 2.0);
+    body.push_back(0x05); // null command object
+    return body;
+}
+
+Amf0::Buffer RtmpCommand::createPublishCommand(const std::string& streamName) {
+    Amf0::Buffer body;
+    Amf0::writeString(body, "publish");
+    Amf0::writeNumber(body, 0.0); // publish has no transaction response
+    body.push_back(0x05); // null command object
+    Amf0::writeString(body, streamName);
+    Amf0::writeString(body, "live");
+    return body;
+}

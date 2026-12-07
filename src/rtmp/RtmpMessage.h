@@ -36,7 +36,8 @@ public:
     }
 
     static std::vector<uint8_t> makeCommand(
-        const std::vector<uint8_t>& body
+        const std::vector<uint8_t>& body,
+        uint32_t messageStreamId = 0
     ) {
         constexpr size_t CHUNK_SIZE = 128;
 
@@ -59,7 +60,7 @@ public:
         packet.push_back(20); // AMF0 Command Message
 
         // Message Stream ID: little-endian
-        append32LE(packet, 0);
+        append32LE(packet, messageStreamId);
 
         // First chunk payload
         size_t offset = 0;

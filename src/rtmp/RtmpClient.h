@@ -8,7 +8,8 @@
 
 class RtmpClient {
 public:
-    bool connect(const std::string& host, int port);
+    bool connect(const std::string& host, int port,
+                 const std::string& streamName = "livestream");
 
 private:
     TcpClient tcpClient_;
@@ -17,4 +18,7 @@ private:
 
     bool sendConnect();
     bool waitConnectResult();
+    bool createStreamAndPublish(const std::string& streamName);
+    bool waitCreateStreamResult(uint32_t& streamId);
+    bool waitPublishStart();
 };

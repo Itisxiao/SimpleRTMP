@@ -10,7 +10,8 @@
 
 bool RtmpClient::connect(
     const std::string& host,
-    int port
+    int port,
+    const std::string& streamName
 ) {
     // 1. 建立 TCP 连接
     if (!tcpClient_.connectTo(host, port)) {
@@ -22,7 +23,104 @@ bool RtmpClient::connect(
         return false;
     }
 
-    return true;
+    return createStreamAndPublish(streamName);
+}
+
+bool RtmpClient::createStreamAndPublish(const std::string& streamName) {
+    auto body = RtmpCommand::createCreateStreamCommand();
+    auto packet = RtmpMessageBuilder::makeCommand(body);
+    if (packet.empty() || !tcpClient_.sendData(
+        reinterpret_cast<const char*>(packet.data()), packet.size())) {
+        return false;
+    }
+    std::cout << "createStream sent" << std::endl;
+
+    uint32_t streamId = 0;
+    if (!waitCreateStreamResult(streamId)) return false;
+    std::cout << "Created RTMP stream ID: " << streamId << std::endl;
+
+    body = RtmpCommand::createPublishCommand(streamName);
+    packet = RtmpMessageBuilder::makeCommand(body, streamId);
+    if (packet.empty() || !tcpClient_.sendData(
+        reinterpret_cast<const char*>(packet.data()), packet.size())) {
+        return false;
+    }
+    std::cout << "Publish command sent for stream: " << streamName << std::endl;
+    return waitPublishStart();
+}
+
+bool RtmpClient::waitPublishStart() {
+    while (true) {
+        RtmpMessage message;
+        if (!decoder_.popMessage(message)) {
+            std::vector<uint8_t> received;
+            if (!tcpClient_.recvSome(received)) return false;
+            decoder_.feed(received.data(), received.size());
+            continue;
+        }
+        if (message.messageTypeId != 20) continue;
+
+        size_t pos = 0;
+        std::string commandName;
+        double transactionId = 0;
+        if (!Amf0::readString(message.body, pos, commandName) ||
+            !Amf0::readNumber(message.body, pos, transactionId)) {
+            std::cerr << "Invalid publish status command" << std::endl;
+            return false;
+        }
+        if (commandName != "onStatus") continue;
+
+        if (pos < message.body.size() && message.body[pos] == 0x05) ++pos;
+        std::string code;
+        if (!Amf0::readObjectStringProperty(message.body, pos, "code", code)) {
+            std::cerr << "Could not read publish status code" << std::endl;
+            return false;
+        }
+        std::cout << "Publish status: " << code << std::endl;
+        if (code == "NetStream.Publish.Start") {
+            std::cout << "RTMP publish started successfully" << std::endl;
+            return true;
+        }
+        std::cerr << "RTMP publish failed with status: " << code << std::endl;
+        return false;
+    }
+}
+
+bool RtmpClient::waitCreateStreamResult(uint32_t& streamId) {
+    while (true) {
+        RtmpMessage message;
+        if (!decoder_.popMessage(message)) {
+            std::vector<uint8_t> received;
+            if (!tcpClient_.recvSome(received)) return false;
+            decoder_.feed(received.data(), received.size());
+            continue;
+        }
+        if (message.messageTypeId != 20) continue;
+
+        size_t pos = 0;
+        std::string name;
+        double transactionId = 0;
+        if (!Amf0::readString(message.body, pos, name) ||
+            !Amf0::readNumber(message.body, pos, transactionId)) {
+            std::cerr << "Invalid createStream response" << std::endl;
+            return false;
+        }
+        if (transactionId != 2.0) continue;
+        if (name == "_error" || name != "_result") {
+            std::cerr << "Server rejected createStream" << std::endl;
+            return false;
+        }
+        double returnedStreamId = 0;
+        if (pos >= message.body.size() || message.body[pos++] != 0x05 ||
+            !Amf0::readNumber(message.body, pos, returnedStreamId) ||
+            returnedStreamId <= 0 || returnedStreamId > 0xFFFFFFFF ||
+            returnedStreamId != static_cast<uint32_t>(returnedStreamId)) {
+            std::cerr << "Invalid createStream stream ID" << std::endl;
+            return false;
+        }
+        streamId = static_cast<uint32_t>(returnedStreamId);
+        return true;
+    }
 }
 
 bool RtmpClient::sendConnect() {
