@@ -12,7 +12,11 @@ int main() {
         return 1;
     }
 
-    std::cout << "RTMP connect command sent!" << std::endl;
+    if (!client.publishH264File("src/media/test.h264")) {
+        std::cerr << "H264 publish failed" << std::endl;
+        return 1;
+    }
+    std::cout << "RTMP H264 publish completed" << std::endl;
 
     return 0;
 }

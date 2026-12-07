@@ -14,6 +14,10 @@ add_executable(SimpleRTMP
     src/rtmp/RtmpClient.cpp
     src/rtmp/RtmpCommand.cpp
     src/rtmp/RtmpChunkDecoder.cpp
+    src/media/H264Reader.cpp
+    src/media/H264Parser.cpp
+    src/media/AvcPacketizer.cpp
+    src/media/FlvVideo.cpp
 )
 
 target_include_directories(SimpleRTMP PRIVATE

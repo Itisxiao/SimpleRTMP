@@ -4,9 +4,14 @@
 #include "Amf0.h"
 #include "RtmpMessage.h"
 #include "RtmpCommand.h"
+#include "../media/H264Reader.h"
+#include "../media/AvcPacketizer.h"
+#include "../media/FlvVideo.h"
 
 #include <iostream>
 #include <iomanip>
+#include <chrono>
+#include <thread>
 
 bool RtmpClient::connect(
     const std::string& host,
@@ -35,18 +40,55 @@ bool RtmpClient::createStreamAndPublish(const std::string& streamName) {
     }
     std::cout << "createStream sent" << std::endl;
 
-    uint32_t streamId = 0;
-    if (!waitCreateStreamResult(streamId)) return false;
-    std::cout << "Created RTMP stream ID: " << streamId << std::endl;
+    if (!waitCreateStreamResult(streamId_)) return false;
+    std::cout << "Created RTMP stream ID: " << streamId_ << std::endl;
 
     body = RtmpCommand::createPublishCommand(streamName);
-    packet = RtmpMessageBuilder::makeCommand(body, streamId);
+    packet = RtmpMessageBuilder::makeCommand(body, streamId_);
     if (packet.empty() || !tcpClient_.sendData(
         reinterpret_cast<const char*>(packet.data()), packet.size())) {
         return false;
     }
     std::cout << "Publish command sent for stream: " << streamName << std::endl;
     return waitPublishStart();
+}
+
+bool RtmpClient::publishH264File(const std::string& path) {
+    H264Reader reader;
+    if(!reader.open(path)){std::cerr<<"Failed to open H264 file: "<<path<<std::endl;return false;}
+    AvcPacketizer packetizer;std::vector<uint8_t> nalu,sps,pps;std::vector<std::vector<uint8_t>> nalus;
+    while(reader.readNext(nalu)){
+        uint8_t type=nalu[0]&0x1f;
+        if(type==7)sps=nalu;else if(type==8)pps=nalu;
+        nalus.push_back(nalu);
+    }
+    if(!packetizer.setConfiguration(sps,pps)){std::cerr<<"H264 stream is missing valid SPS/PPS"<<std::endl;return false;}
+    const auto& info=packetizer.info();
+    std::cout<<"H264: "<<info.width<<"x"<<info.height<<", profile "<<unsigned(info.profile)<<", level "<<unsigned(info.level)<<std::endl;
+    auto sendPayload=[&](const std::vector<uint8_t>& payload,uint32_t timestamp){
+        auto body=FlvVideo::makeMessage(payload);
+        auto packet=RtmpMessageBuilder::makeVideo(body,streamId_,timestamp);
+        return !packet.empty()&&tcpClient_.sendData(reinterpret_cast<const char*>(packet.data()),packet.size());
+    };
+    if(!sendPayload(packetizer.sequenceHeader(),0))return false;
+    // Keep the RTMP publish session alive and send at a live-like 25 fps rate.
+    // Raw Annex B has no timestamps; treat each VCL NAL as one frame here.
+    uint32_t timestamp=0;
+    while(true){
+        bool sentFrame=false;
+        for(const auto& item:nalus){
+            uint8_t type=item[0]&0x1f;
+            if(type==7||type==8||type==9||type==12)continue;
+            bool idr=type==5;
+            if(type>=1&&type<=5){
+                if(!sendPayload(packetizer.naluPacket(item,idr),timestamp))return false;
+                sentFrame=true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                timestamp+=40;
+            }
+        }
+        if(!sentFrame){std::cerr<<"H264 file contains no video frames"<<std::endl;return false;}
+    }
 }
 
 bool RtmpClient::waitPublishStart() {

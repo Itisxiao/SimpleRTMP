@@ -98,4 +98,21 @@ public:
 
         return packet;
     }
+
+    static std::vector<uint8_t> makeVideo(const std::vector<uint8_t>& body,
+                                           uint32_t messageStreamId,
+                                           uint32_t timestamp) {
+        constexpr size_t chunkSize=128;
+        if(body.size()>0xFFFFFF)return {};
+        std::vector<uint8_t> out{0x06}; // fmt=0, CSID=6 (video)
+        append24BE(out,timestamp);append24BE(out,static_cast<uint32_t>(body.size()));
+        out.push_back(9);append32LE(out,messageStreamId);
+        size_t offset=0;
+        while(offset<body.size()){
+            size_t count=std::min(chunkSize,body.size()-offset);
+            if(offset)out.push_back(0xC6);
+            out.insert(out.end(),body.begin()+offset,body.begin()+offset+count);offset+=count;
+        }
+        return out;
+    }
 };
