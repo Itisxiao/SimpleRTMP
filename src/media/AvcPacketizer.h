@@ -1,12 +1,18 @@
 #pragma once
+
 #include "H264Parser.h"
 #include <cstdint>
 #include <vector>
-class AvcPacketizer {
+
+class AvcPacketizer
+{
 public:
- bool setConfiguration(const std::vector<uint8_t>& sps,const std::vector<uint8_t>& pps);
- const H264SpsInfo& info() const { return info_; }
- std::vector<uint8_t> sequenceHeader() const;
- std::vector<uint8_t> naluPacket(const std::vector<uint8_t>& nalu,bool keyFrame) const;
-private: std::vector<uint8_t> sps_,pps_; H264SpsInfo info_{};
+    bool setConfiguration(const std::vector<uint8_t> &sps, const std::vector<uint8_t> &pps);
+    const H264SpsInfo &info() const { return info_; }
+    std::vector<uint8_t> sequenceHeader() const;
+    std::vector<uint8_t> naluPacket(const std::vector<uint8_t> &nalu, bool keyFrame) const;
+
+private:
+    std::vector<uint8_t> sps_, pps_;
+    H264SpsInfo info_{};
 };

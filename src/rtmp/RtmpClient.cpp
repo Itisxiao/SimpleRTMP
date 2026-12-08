@@ -14,119 +14,154 @@
 #include <thread>
 
 bool RtmpClient::connect(
-    const std::string& host,
+    const std::string &host,
     int port,
-    const std::string& streamName
-) {
+    const std::string &streamName)
+{
     // 1. 建立 TCP 连接
-    if (!tcpClient_.connectTo(host, port)) {
+    if (!tcpClient_.connectTo(host, port))
+    {
         return false;
     }
 
     // sendConnect() completes the RTMP handshake and validates the response.
-    if (!sendConnect()) {
+    if (!sendConnect())
+    {
         return false;
     }
 
     return createStreamAndPublish(streamName);
 }
 
-bool RtmpClient::createStreamAndPublish(const std::string& streamName) {
+bool RtmpClient::createStreamAndPublish(const std::string &streamName)
+{
     auto body = RtmpCommand::createCreateStreamCommand();
     auto packet = RtmpMessageBuilder::makeCommand(body);
     if (packet.empty() || !tcpClient_.sendData(
-        reinterpret_cast<const char*>(packet.data()), packet.size())) {
+                              reinterpret_cast<const char *>(packet.data()), packet.size()))
+    {
         return false;
     }
     std::cout << "createStream sent" << std::endl;
 
-    if (!waitCreateStreamResult(streamId_)) return false;
+    if (!waitCreateStreamResult(streamId_))
+        return false;
     std::cout << "Created RTMP stream ID: " << streamId_ << std::endl;
 
     body = RtmpCommand::createPublishCommand(streamName);
     packet = RtmpMessageBuilder::makeCommand(body, streamId_);
     if (packet.empty() || !tcpClient_.sendData(
-        reinterpret_cast<const char*>(packet.data()), packet.size())) {
+                              reinterpret_cast<const char *>(packet.data()), packet.size()))
+    {
         return false;
     }
     std::cout << "Publish command sent for stream: " << streamName << std::endl;
     return waitPublishStart();
 }
 
-bool RtmpClient::publishH264File(const std::string& path) {
+bool RtmpClient::publishH264File(const std::string &path)
+{
     H264Reader reader;
-    if(!reader.open(path)){
-        std::cerr<<"Failed to open H264 file: "<<path<<std::endl;return false;
-    }
-    AvcPacketizer packetizer;
-    std::vector<uint8_t> nalu,sps,pps;
-    std::vector<std::vector<uint8_t>> nalus;
-    while(reader.readNext(nalu)){
-        uint8_t type=nalu[0]&0x1f;
-        if(type==7)sps=nalu;else if(type==8)pps=nalu;
-        nalus.push_back(nalu);
-    }
-    if(!packetizer.setConfiguration(sps,pps)){
-        std::cerr<<"H264 stream is missing valid SPS/PPS"<<std::endl;
+    if (!reader.open(path))
+    {
+        std::cerr << "Failed to open H264 file: " << path << std::endl;
         return false;
     }
-    const auto& info=packetizer.info();
-    std::cout<<"H264: "<<info.width<<"x"<<info.height<<", profile "<<unsigned(info.profile)<<", level "<<unsigned(info.level)<<std::endl;
-    auto sendPayload=[&](const std::vector<uint8_t>& payload,uint32_t timestamp){
-        auto body=FlvVideo::makeMessage(payload);
-        auto packet=RtmpMessageBuilder::makeVideo(body,streamId_,timestamp);
-        return !packet.empty()&&tcpClient_.sendData(reinterpret_cast<const char*>(packet.data()),packet.size());
+    AvcPacketizer packetizer;
+    std::vector<uint8_t> nalu, sps, pps;
+    std::vector<std::vector<uint8_t>> nalus;
+    while (reader.readNext(nalu))
+    {
+        uint8_t type = nalu[0] & 0x1f;
+        if (type == 7)
+            sps = nalu;
+        else if (type == 8)
+            pps = nalu;
+        nalus.push_back(nalu);
+    }
+    if (!packetizer.setConfiguration(sps, pps))
+    {
+        std::cerr << "H264 stream is missing valid SPS/PPS" << std::endl;
+        return false;
+    }
+    const auto &info = packetizer.info();
+    std::cout << "H264: " << info.width << "x" << info.height << ", profile " << unsigned(info.profile) << ", level " << unsigned(info.level) << std::endl;
+    auto sendPayload = [&](const std::vector<uint8_t> &payload, uint32_t timestamp)
+    {
+        auto body = FlvVideo::makeMessage(payload);
+        auto packet = RtmpMessageBuilder::makeVideo(body, streamId_, timestamp);
+        return !packet.empty() && tcpClient_.sendData(reinterpret_cast<const char *>(packet.data()), packet.size());
     };
-    if(!sendPayload(packetizer.sequenceHeader(),0))return false;
+    if (!sendPayload(packetizer.sequenceHeader(), 0))
+        return false;
     // Keep the RTMP publish session alive and send at a live-like 25 fps rate.
     // Raw Annex B has no timestamps; treat each VCL NAL as one frame here.
-    uint32_t timestamp=0;
-    while(true){
-        bool sentFrame=false;
-        for(const auto& item:nalus){
-            uint8_t type=item[0]&0x1f;
-            if(type==7||type==8||type==9||type==12)continue;
-            bool idr=type==5;
-            if(type>=1&&type<=5){
-                if(!sendPayload(packetizer.naluPacket(item,idr),timestamp))return false;
-                sentFrame=true;
+    uint32_t timestamp = 0;
+    while (true)
+    {
+        bool sentFrame = false;
+        for (const auto &item : nalus)
+        {
+            uint8_t type = item[0] & 0x1f;
+            if (type == 7 || type == 8 || type == 9 || type == 12)
+                continue;
+            bool idr = type == 5;
+            if (type >= 1 && type <= 5)
+            {
+                if (!sendPayload(packetizer.naluPacket(item, idr), timestamp))
+                    return false;
+                sentFrame = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(40));
-                timestamp+=40;
+                timestamp += 40;
             }
         }
-        if(!sentFrame){std::cerr<<"H264 file contains no video frames"<<std::endl;return false;}
+        if (!sentFrame)
+        {
+            std::cerr << "H264 file contains no video frames" << std::endl;
+            return false;
+        }
     }
 }
 
-bool RtmpClient::waitPublishStart() {
-    while (true) {
+bool RtmpClient::waitPublishStart()
+{
+    while (true)
+    {
         RtmpMessage message;
-        if (!decoder_.popMessage(message)) {
+        if (!decoder_.popMessage(message))
+        {
             std::vector<uint8_t> received;
-            if (!tcpClient_.recvSome(received)) return false;
+            if (!tcpClient_.recvSome(received))
+                return false;
             decoder_.feed(received.data(), received.size());
             continue;
         }
-        if (message.messageTypeId != 20) continue;
+        if (message.messageTypeId != 20)
+            continue;
 
         size_t pos = 0;
         std::string commandName;
         double transactionId = 0;
         if (!Amf0::readString(message.body, pos, commandName) ||
-            !Amf0::readNumber(message.body, pos, transactionId)) {
+            !Amf0::readNumber(message.body, pos, transactionId))
+        {
             std::cerr << "Invalid publish status command" << std::endl;
             return false;
         }
-        if (commandName != "onStatus") continue;
+        if (commandName != "onStatus")
+            continue;
 
-        if (pos < message.body.size() && message.body[pos] == 0x05) ++pos;
+        if (pos < message.body.size() && message.body[pos] == 0x05)
+            ++pos;
         std::string code;
-        if (!Amf0::readObjectStringProperty(message.body, pos, "code", code)) {
+        if (!Amf0::readObjectStringProperty(message.body, pos, "code", code))
+        {
             std::cerr << "Could not read publish status code" << std::endl;
             return false;
         }
         std::cout << "Publish status: " << code << std::endl;
-        if (code == "NetStream.Publish.Start") {
+        if (code == "NetStream.Publish.Start")
+        {
             std::cout << "RTMP publish started successfully" << std::endl;
             return true;
         }
@@ -135,27 +170,35 @@ bool RtmpClient::waitPublishStart() {
     }
 }
 
-bool RtmpClient::waitCreateStreamResult(uint32_t& streamId) {
-    while (true) {
+bool RtmpClient::waitCreateStreamResult(uint32_t &streamId)
+{
+    while (true)
+    {
         RtmpMessage message;
-        if (!decoder_.popMessage(message)) {
+        if (!decoder_.popMessage(message))
+        {
             std::vector<uint8_t> received;
-            if (!tcpClient_.recvSome(received)) return false;
+            if (!tcpClient_.recvSome(received))
+                return false;
             decoder_.feed(received.data(), received.size());
             continue;
         }
-        if (message.messageTypeId != 20) continue;
+        if (message.messageTypeId != 20)
+            continue;
 
         size_t pos = 0;
         std::string name;
         double transactionId = 0;
         if (!Amf0::readString(message.body, pos, name) ||
-            !Amf0::readNumber(message.body, pos, transactionId)) {
+            !Amf0::readNumber(message.body, pos, transactionId))
+        {
             std::cerr << "Invalid createStream response" << std::endl;
             return false;
         }
-        if (transactionId != 2.0) continue;
-        if (name == "_error" || name != "_result") {
+        if (transactionId != 2.0)
+            continue;
+        if (name == "_error" || name != "_result")
+        {
             std::cerr << "Server rejected createStream" << std::endl;
             return false;
         }
@@ -163,7 +206,8 @@ bool RtmpClient::waitCreateStreamResult(uint32_t& streamId) {
         if (pos >= message.body.size() || message.body[pos++] != 0x05 ||
             !Amf0::readNumber(message.body, pos, returnedStreamId) ||
             returnedStreamId <= 0 || returnedStreamId > 0xFFFFFFFF ||
-            returnedStreamId != static_cast<uint32_t>(returnedStreamId)) {
+            returnedStreamId != static_cast<uint32_t>(returnedStreamId))
+        {
             std::cerr << "Invalid createStream stream ID" << std::endl;
             return false;
         }
@@ -172,10 +216,12 @@ bool RtmpClient::waitCreateStreamResult(uint32_t& streamId) {
     }
 }
 
-bool RtmpClient::sendConnect() {
+bool RtmpClient::sendConnect()
+{
 
     // Complete the RTMP C0/C1, S0/S1, C2, S2 handshake before sending commands.
-    if (!handshake_.perform(tcpClient_)) {
+    if (!handshake_.perform(tcpClient_))
+    {
         return false;
     }
 
@@ -183,14 +229,15 @@ bool RtmpClient::sendConnect() {
 
     auto packet = RtmpMessageBuilder::makeCommand(body);
 
-    if (packet.empty()) {
+    if (packet.empty())
+    {
         return false;
     }
 
     if (!tcpClient_.sendData(
-        reinterpret_cast<const char*>(packet.data()),
-        packet.size()
-    )) {
+            reinterpret_cast<const char *>(packet.data()),
+            packet.size()))
+    {
         return false;
     }
 
@@ -200,18 +247,21 @@ bool RtmpClient::sendConnect() {
     return waitConnectResult();
 }
 
+bool RtmpClient::waitConnectResult()
+{
 
-bool RtmpClient::waitConnectResult() {
-
-    while (true) {
+    while (true)
+    {
 
         // 1. 尝试从 Decoder 获取一条完整 RTMP Message
         RtmpMessage message;
 
-        if (decoder_.popMessage(message)) {
+        if (decoder_.popMessage(message))
+        {
 
             // 2. 只处理 AMF0 Command Message
-            if (message.messageTypeId != 20) {
+            if (message.messageTypeId != 20)
+            {
                 continue;
             }
 
@@ -222,10 +272,10 @@ bool RtmpClient::waitConnectResult() {
 
             // 3. 读取 AMF0 Command Name
             if (!Amf0::readString(
-                message.body,
-                pos,
-                commandName
-            )) {
+                    message.body,
+                    pos,
+                    commandName))
+            {
                 std::cerr << "Invalid AMF0 command name"
                           << std::endl;
                 return false;
@@ -233,10 +283,10 @@ bool RtmpClient::waitConnectResult() {
 
             // 4. 读取 Transaction ID
             if (!Amf0::readNumber(
-                message.body,
-                pos,
-                transactionId
-            )) {
+                    message.body,
+                    pos,
+                    transactionId))
+            {
                 std::cerr << "Invalid transaction ID"
                           << std::endl;
                 return false;
@@ -249,32 +299,37 @@ bool RtmpClient::waitConnectResult() {
                       << std::endl;
 
             // 5. 只关心 connect 请求的响应
-            if (transactionId != 1.0) {
+            if (transactionId != 1.0)
+            {
                 continue;
             }
 
             // 6. 服务器明确返回错误
-            if (commandName == "_error") {
+            if (commandName == "_error")
+            {
                 std::cerr << "Server returned _error"
                           << std::endl;
                 return false;
             }
 
             // 7. 服务器返回成功结果
-            if (commandName == "_result") {
+            if (commandName == "_result")
+            {
                 std::string code;
                 bool foundCode = false;
                 // Servers commonly return either null + info object, or one
                 // or more info objects directly (SRS includes an extra object).
                 size_t resultPos = pos;
                 if (resultPos < message.body.size() &&
-                    (message.body[resultPos] == 0x05 || message.body[resultPos] == 0x06)) {
+                    (message.body[resultPos] == 0x05 || message.body[resultPos] == 0x06))
+                {
                     ++resultPos;
                 }
-                while (resultPos < message.body.size()) {
+                while (resultPos < message.body.size())
+                {
                     if (Amf0::readObjectStringProperty(
-                        message.body, resultPos, "code", code
-                    )) {
+                            message.body, resultPos, "code", code))
+                    {
                         foundCode = true;
                         break;
                     }
@@ -283,23 +338,30 @@ bool RtmpClient::waitConnectResult() {
                     while (resultPos + 2 < message.body.size() &&
                            !(message.body[resultPos] == 0x00 &&
                              message.body[resultPos + 1] == 0x00 &&
-                             message.body[resultPos + 2] == 0x09)) {
+                             message.body[resultPos + 2] == 0x09))
+                    {
                         ++resultPos;
                     }
-                    if (resultPos + 3 >= message.body.size()) break;
+                    if (resultPos + 3 >= message.body.size())
+                        break;
                     resultPos += 3;
                 }
-                if (foundCode) {
+                if (foundCode)
+                {
                     std::cout << "Connect result code: " << code << std::endl;
-                    if (code == "NetConnection.Connect.Success") {
+                    if (code == "NetConnection.Connect.Success")
+                    {
                         std::cout << "RTMP connect success!" << std::endl;
                         return true;
                     }
                     std::cerr << "Server rejected RTMP connect (code: "
                               << code << ")" << std::endl;
-                } else {
+                }
+                else
+                {
                     std::cerr << "Could not parse connect result object. AMF0 body: ";
-                    for (uint8_t byte : message.body) {
+                    for (uint8_t byte : message.body)
+                    {
                         std::cerr << std::hex << std::setw(2) << std::setfill('0')
                                   << static_cast<unsigned>(byte) << ' ';
                     }
@@ -315,7 +377,8 @@ bool RtmpClient::waitConnectResult() {
         // 8. Decoder 还没有完整 Message，继续读取 TCP
         std::vector<uint8_t> received;
 
-        if (!tcpClient_.recvSome(received)) {
+        if (!tcpClient_.recvSome(received))
+        {
             std::cerr << "TCP receive failed"
                       << std::endl;
             return false;
@@ -324,8 +387,7 @@ bool RtmpClient::waitConnectResult() {
         // 9. 将 TCP 字节交给 RTMP Chunk Decoder
         decoder_.feed(
             received.data(),
-            received.size()
-        );
+            received.size());
     }
 
     return false;

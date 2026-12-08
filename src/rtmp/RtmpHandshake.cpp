@@ -11,6 +11,7 @@
 namespace {
 
 void writeTimestamp(uint8_t* buffer, uint32_t value) {
+    //转为大端序
     buffer[0] = static_cast<uint8_t>(value >> 24);
     buffer[1] = static_cast<uint8_t>(value >> 16);
     buffer[2] = static_cast<uint8_t>(value >> 8);
@@ -19,7 +20,7 @@ void writeTimestamp(uint8_t* buffer, uint32_t value) {
 
 uint32_t currentTimeMs() {
     using namespace std::chrono;
-
+    // 获取自纪元以来的毫秒数
     return static_cast<uint32_t>(
         duration_cast<milliseconds>(
             steady_clock::now().time_since_epoch()

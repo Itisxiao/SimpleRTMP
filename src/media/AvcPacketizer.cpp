@@ -1,4 +1,5 @@
 #include "AvcPacketizer.h"
+
 bool AvcPacketizer::setConfiguration(const std::vector<uint8_t> &sps, const std::vector<uint8_t> &pps)
 {
     if (sps.size() < 4 || pps.empty() || (sps[0] & 31) != 7 || (pps[0] & 31) != 8 || !H264Parser::parseSps(sps, info_))
