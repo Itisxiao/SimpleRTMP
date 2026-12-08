@@ -48,6 +48,8 @@ bool FlvReader::open(const std::string& path) {
 }
 
 bool FlvReader::readNext(FlvTag& tag) {
+    tag.hasVideoHeader = false;
+    tag.payload.clear();
     std::array<uint8_t, 11> header{};
     file_.read(reinterpret_cast<char*>(header.data()), header.size());
     if (file_.gcount() == 0 && file_.eof()) return false;
@@ -59,7 +61,18 @@ bool FlvReader::readNext(FlvTag& tag) {
     tag.dataSize = be24(header.data() + 1);
     tag.timestamp = be24(header.data() + 4) | (static_cast<uint32_t>(header[7]) << 24);
     tag.streamId = be24(header.data() + 8);
-    file_.seekg(static_cast<std::streamoff>(tag.dataSize), std::ios::cur);
+    tag.payload.resize(tag.dataSize);
+    if (tag.dataSize > 0 && !readExact(file_, tag.payload.data(), tag.payload.size())) {
+        error_ = "truncated tag payload";
+        return false;
+    }
+    if (tag.type == 9 && tag.dataSize >= 5) {
+        tag.frameType = tag.payload[0] >> 4;
+        tag.avcPacketType = tag.payload[1];
+        uint32_t cts = be24(tag.payload.data() + 2);
+        tag.compositionTime = (cts & 0x800000) ? static_cast<int32_t>(cts | 0xff000000) : static_cast<int32_t>(cts);
+        tag.hasVideoHeader = true;
+    }
     std::array<uint8_t, 4> previous{};
     if (!file_ || !readExact(file_, previous.data(), previous.size())) {
         error_ = "truncated tag payload or PreviousTagSize";

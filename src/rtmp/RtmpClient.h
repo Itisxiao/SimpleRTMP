@@ -12,6 +12,7 @@ public:
     bool connect(const std::string& host, int port,
                  const std::string& streamName = "livestream");
     bool publishH264File(const std::string& path);
+    bool publishFlvFile(const std::string& path);
 
 private:
     TcpClient tcpClient_;

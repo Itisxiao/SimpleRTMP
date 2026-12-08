@@ -3,7 +3,7 @@
 
 #include <iostream>
 
-int main() {
+int main(int argc, char** argv) {
 
     RtmpClient client;
 
@@ -12,8 +12,14 @@ int main() {
         return 1;
     }
 
-    if (!client.publishH264File("src/media/test.h264")) {
-        std::cerr << "H264 publish failed" << std::endl;
+    const bool flvMode = argc == 3 && std::string(argv[1]) == "--flv";
+    const std::string path = flvMode ? argv[2] : "src/media/test.h264";
+    if (argc != 1 && !flvMode) {
+        std::cerr << "Usage: SimpleRTMP [--flv file.flv]" << std::endl;
+        return 2;
+    }
+    if (!(flvMode ? client.publishFlvFile(path) : client.publishH264File(path))) {
+        std::cerr << (flvMode ? "FLV publish failed" : "H264 publish failed") << std::endl;
         return 1;
     }
     std::cout << "RTMP H264 publish completed" << std::endl;

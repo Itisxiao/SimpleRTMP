@@ -18,6 +18,7 @@ add_executable(SimpleRTMP
     src/media/H264Parser.cpp
     src/media/AvcPacketizer.cpp
     src/media/FlvVideo.cpp
+    src/media/FlvReader.cpp
 )
 
 add_executable(FlvInspect

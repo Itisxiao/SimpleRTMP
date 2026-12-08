@@ -7,6 +7,7 @@
 #include "../media/H264Reader.h"
 #include "../media/AvcPacketizer.h"
 #include "../media/FlvVideo.h"
+#include "../media/FlvReader.h"
 
 #include <iostream>
 #include <iomanip>
@@ -121,6 +122,62 @@ bool RtmpClient::publishH264File(const std::string &path)
             return false;
         }
     }
+}
+
+bool RtmpClient::publishFlvFile(const std::string &path)
+{
+    FlvReader reader;
+    if (!reader.open(path)) {
+        std::cerr << "Failed to open FLV: " << reader.error() << std::endl;
+        return false;
+    }
+    using Clock = std::chrono::steady_clock;
+    bool haveFirstVideo = false;
+    uint32_t firstTimestamp = 0;
+    auto wallStart = Clock::now();
+    FlvTag tag;
+    uint64_t index = 0;
+    while (reader.readNext(tag)) {
+        if (tag.type != 9) continue; // This learning path intentionally handles video only.
+        if (tag.payload.size() < 5 || (tag.payload[0] & 0x0f) != 7) {
+            std::cerr << "Unsupported or malformed video tag at " << index << std::endl;
+            return false;
+        }
+        const uint8_t packetType = tag.payload[1];
+        if (packetType != 0 && packetType != 1) {
+            std::cerr << "Unsupported AVC packet type " << unsigned(packetType) << std::endl;
+            return false;
+        }
+        if (!haveFirstVideo) {
+            haveFirstVideo = true;
+            firstTimestamp = tag.timestamp;
+            wallStart = Clock::now();
+        }
+        const uint32_t elapsed = tag.timestamp - firstTimestamp;
+        std::this_thread::sleep_until(wallStart + std::chrono::milliseconds(elapsed));
+
+        // FLV VideoTag payload is already the RTMP video message body; preserve its
+        // AVC header and NALU length prefixes, stripping only the FLV Tag envelope.
+        auto packet = RtmpMessageBuilder::makeVideo(tag.payload, streamId_, tag.timestamp);
+        if (packet.empty() || !tcpClient_.sendData(
+                reinterpret_cast<const char *>(packet.data()), packet.size())) {
+            std::cerr << "Failed sending FLV video tag " << index << std::endl;
+            return false;
+        }
+        std::cout << "FLV tag=" << index << " -> RTMP video message timestamp="
+                  << tag.timestamp << "ms payload=" << tag.payload.size() << " bytes"
+                  << " AVC packet=" << unsigned(packetType) << std::endl;
+        ++index;
+    }
+    if (!reader.error().empty()) {
+        std::cerr << "FLV parse failed: " << reader.error() << std::endl;
+        return false;
+    }
+    if (!haveFirstVideo) {
+        std::cerr << "FLV contains no AVC video tags" << std::endl;
+        return false;
+    }
+    return true;
 }
 
 bool RtmpClient::waitPublishStart()
