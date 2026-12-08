@@ -117,4 +117,24 @@ public:
         }
         return out;
     }
+
+    static std::vector<uint8_t> makeAudio(const std::vector<uint8_t>& body,
+                                           uint32_t messageStreamId,
+                                           uint32_t timestamp) {
+        constexpr size_t chunkSize = 128;
+        if (body.size() > 0xFFFFFF) return {};
+        std::vector<uint8_t> out{0x04}; // fmt=0, CSID=4 (audio)
+        append24BE(out, timestamp);
+        append24BE(out, static_cast<uint32_t>(body.size()));
+        out.push_back(8); // Audio message
+        append32LE(out, messageStreamId);
+        size_t offset = 0;
+        while (offset < body.size()) {
+            const size_t count = std::min(chunkSize, body.size() - offset);
+            if (offset) out.push_back(0xC4);
+            out.insert(out.end(), body.begin() + offset, body.begin() + offset + count);
+            offset += count;
+        }
+        return out;
+    }
 };
