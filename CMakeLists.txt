@@ -20,6 +20,15 @@ add_executable(SimpleRTMP
     src/media/FlvVideo.cpp
 )
 
+add_executable(FlvInspect
+    src/flv_inspect.cpp
+    src/media/FlvReader.cpp
+)
+
+target_include_directories(FlvInspect PRIVATE
+    src
+)
+
 target_include_directories(SimpleRTMP PRIVATE
     src
 )
