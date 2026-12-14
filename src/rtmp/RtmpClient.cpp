@@ -13,6 +13,99 @@
 #include <iomanip>
 #include <chrono>
 #include <thread>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <functional>
+
+namespace {
+struct OutgoingMedia {
+    std::vector<uint8_t> packet;
+    uint32_t timestamp = 0;
+    bool pace = false;
+};
+
+// The producer prepares RTMP packets while the calling thread remains the sole
+// owner of socket writes. File inputs block on a full queue, so no tags are lost.
+bool runMediaPipeline(const std::function<bool(const std::function<bool(OutgoingMedia)>&,
+                                               const std::function<bool()>&)>& produce,
+                     TcpClient& tcpClient)
+{
+    constexpr size_t Capacity = 32;
+    std::mutex mutex;
+    std::condition_variable readable, writable;
+    std::deque<OutgoingMedia> queue;
+    bool finished = false;
+    bool producerOk = true;
+    bool consumerFailed = false;
+
+    auto enqueue = [&](OutgoingMedia item) {
+        std::unique_lock<std::mutex> lock(mutex);
+        writable.wait(lock, [&] { return queue.size() < Capacity || consumerFailed; });
+        if (consumerFailed) return false;
+        queue.push_back(std::move(item));
+        readable.notify_one();
+        return true;
+    };
+    auto shouldContinue = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return !consumerFailed;
+    };
+
+    std::thread producer([&] {
+        const bool ok = produce(enqueue, shouldContinue);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            producerOk = ok;
+            finished = true;
+        }
+        readable.notify_one();
+    });
+
+    using Clock = std::chrono::steady_clock;
+    bool havePacedStart = false;
+    uint32_t firstTimestamp = 0;
+    Clock::time_point wallStart;
+    bool sendOk = true;
+    while (true) {
+        OutgoingMedia item;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            readable.wait(lock, [&] { return !queue.empty() || finished; });
+            if (queue.empty() && finished) break;
+            item = std::move(queue.front());
+            queue.pop_front();
+            writable.notify_one();
+        }
+        if (item.pace) {
+            if (!havePacedStart) {
+                havePacedStart = true;
+                firstTimestamp = item.timestamp;
+                wallStart = Clock::now();
+            }
+            std::this_thread::sleep_until(wallStart +
+                std::chrono::milliseconds(item.timestamp - firstTimestamp));
+        }
+        if (item.packet.empty() || !tcpClient.sendData(
+                reinterpret_cast<const char*>(item.packet.data()), item.packet.size())) {
+            sendOk = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                consumerFailed = true;
+            }
+            writable.notify_all();
+            break;
+        }
+    }
+    if (!sendOk) {
+        std::lock_guard<std::mutex> lock(mutex);
+        consumerFailed = true;
+    }
+    writable.notify_all();
+    producer.join();
+    return sendOk && producerOk;
+}
+}
 
 bool RtmpClient::connect(
     const std::string &host,
@@ -62,82 +155,70 @@ bool RtmpClient::createStreamAndPublish(const std::string &streamName)
 
 bool RtmpClient::publishH264File(const std::string &path)
 {
-    H264Reader reader;
-    if (!reader.open(path))
-    {
-        std::cerr << "Failed to open H264 file: " << path << std::endl;
-        return false;
-    }
-    AvcPacketizer packetizer;
-    std::vector<uint8_t> nalu, sps, pps;
-    std::vector<std::vector<uint8_t>> nalus;
-    while (reader.readNext(nalu))
-    {
-        uint8_t type = nalu[0] & 0x1f;
-        if (type == 7)
-            sps = nalu;
-        else if (type == 8)
-            pps = nalu;
-        nalus.push_back(nalu);
-    }
-    if (!packetizer.setConfiguration(sps, pps))
-    {
-        std::cerr << "H264 stream is missing valid SPS/PPS" << std::endl;
-        return false;
-    }
-    const auto &info = packetizer.info();
-    std::cout << "H264: " << info.width << "x" << info.height << ", profile " << unsigned(info.profile) << ", level " << unsigned(info.level) << std::endl;
-    auto sendPayload = [&](const std::vector<uint8_t> &payload, uint32_t timestamp)
-    {
-        auto body = FlvVideo::makeMessage(payload);
-        auto packet = RtmpMessageBuilder::makeVideo(body, streamId_, timestamp);
-        return !packet.empty() && tcpClient_.sendData(reinterpret_cast<const char *>(packet.data()), packet.size());
-    };
-    if (!sendPayload(packetizer.sequenceHeader(), 0))
-        return false;
-    // Keep the RTMP publish session alive and send at a live-like 25 fps rate.
-    // Raw Annex B has no timestamps; treat each VCL NAL as one frame here.
-    uint32_t timestamp = 0;
-    while (true)
-    {
-        bool sentFrame = false;
-        for (const auto &item : nalus)
-        {
-            uint8_t type = item[0] & 0x1f;
-            if (type == 7 || type == 8 || type == 9 || type == 12)
-                continue;
-            bool idr = type == 5;
-            if (type >= 1 && type <= 5)
-            {
-                if (!sendPayload(packetizer.naluPacket(item, idr), timestamp))
-                    return false;
-                sentFrame = true;
-                std::this_thread::sleep_for(std::chrono::milliseconds(40));
-                timestamp += 40;
-            }
-        }
-        if (!sentFrame)
-        {
-            std::cerr << "H264 file contains no video frames" << std::endl;
+    return runMediaPipeline([&](const auto& enqueue, const auto& keepRunning) {
+        H264Reader reader;
+        if (!reader.open(path)) {
+            std::cerr << "Failed to open H264 file: " << path << std::endl;
             return false;
         }
-    }
+        AvcPacketizer packetizer;
+        std::vector<uint8_t> nalu, sps, pps;
+        std::vector<std::vector<uint8_t>> nalus;
+        while (reader.readNext(nalu)) {
+            const uint8_t type = nalu[0] & 0x1f;
+            if (type == 7) sps = nalu;
+            else if (type == 8) pps = nalu;
+            nalus.push_back(nalu);
+        }
+        if (!packetizer.setConfiguration(sps, pps)) {
+            std::cerr << "H264 stream is missing valid SPS/PPS" << std::endl;
+            return false;
+        }
+        const auto& info = packetizer.info();
+        std::cout << "H264: " << info.width << "x" << info.height << ", profile "
+                  << unsigned(info.profile) << ", level " << unsigned(info.level) << std::endl;
+        auto makeItem = [&](const std::vector<uint8_t>& payload, uint32_t timestamp) {
+            auto body = FlvVideo::makeMessage(payload);
+            return OutgoingMedia{RtmpMessageBuilder::makeVideo(body, streamId_, timestamp),
+                                 timestamp, true};
+        };
+        if (!enqueue(makeItem(packetizer.sequenceHeader(), 0))) return false;
+        bool sentFrame = false;
+        uint32_t timestamp = 0;
+        while (keepRunning()) {
+            sentFrame = false;
+            for (const auto& item : nalus) {
+                if (!keepRunning()) return false;
+                const uint8_t type = item[0] & 0x1f;
+                if (type == 7 || type == 8 || type == 9 || type == 12) continue;
+                if (type >= 1 && type <= 5) {
+                    if (!enqueue(makeItem(packetizer.naluPacket(item, type == 5), timestamp)))
+                        return false;
+                    sentFrame = true;
+                    timestamp += 40;
+                }
+            }
+            if (!sentFrame) {
+                std::cerr << "H264 file contains no video frames" << std::endl;
+                return false;
+            }
+        }
+        return true;
+    }, tcpClient_);
 }
 
 bool RtmpClient::publishFlvFile(const std::string &path)
 {
-    FlvReader reader;
-    if (!reader.open(path)) {
-        std::cerr << "Failed to open FLV: " << reader.error() << std::endl;
-        return false;
-    }
-    using Clock = std::chrono::steady_clock;
-    bool haveFirstAv = false;
-    uint32_t firstTimestamp = 0;
-    auto wallStart = Clock::now();
-    FlvTag tag;
-    uint64_t index = 0;
-    while (reader.readNext(tag)) {
+    return runMediaPipeline([&](const auto& enqueue, const auto&) {
+      FlvReader reader;
+      if (!reader.open(path)) {
+          std::cerr << "Failed to open FLV: " << reader.error() << std::endl;
+          return false;
+      }
+      bool haveFirstAv = false;
+      uint64_t index = 0;
+      FlvTag tag;
+      while (reader.readNext(tag)) {
         if (tag.type != 9 && tag.type != 8) { ++index; continue; }
         if (tag.type == 9 && (tag.payload.size() < 5 || (tag.payload[0] & 0x0f) != 7)) {
             std::cerr << "Unsupported or malformed video tag at " << index << std::endl;
@@ -148,22 +229,15 @@ bool RtmpClient::publishFlvFile(const std::string &path)
             return false;
         }
         if (tag.type == 8 && tag.payload.empty()) { ++index; continue; }
-        if (!haveFirstAv) {
-            haveFirstAv = true;
-            firstTimestamp = tag.timestamp;
-            wallStart = Clock::now();
-        }
-        const uint32_t elapsed = tag.timestamp - firstTimestamp;
-        std::this_thread::sleep_until(wallStart + std::chrono::milliseconds(elapsed));
+        haveFirstAv = true;
 
         // FLV VideoTag payload is already the RTMP video message body; preserve its
         // AVC header and NALU length prefixes, stripping only the FLV Tag envelope.
         auto packet = tag.type == 9
             ? RtmpMessageBuilder::makeVideo(tag.payload, streamId_, tag.timestamp)
             : RtmpMessageBuilder::makeAudio(tag.payload, streamId_, tag.timestamp);
-        if (packet.empty() || !tcpClient_.sendData(
-                reinterpret_cast<const char *>(packet.data()), packet.size())) {
-            std::cerr << "Failed sending FLV " << (tag.type == 9 ? "video" : "audio")
+        if (packet.empty() || !enqueue(OutgoingMedia{std::move(packet), tag.timestamp, true})) {
+            std::cerr << "Failed queueing FLV " << (tag.type == 9 ? "video" : "audio")
                       << " tag " << index << std::endl;
             return false;
         }
@@ -174,15 +248,16 @@ bool RtmpClient::publishFlvFile(const std::string &path)
         std::cout << std::endl;
         ++index;
     }
-    if (!reader.error().empty()) {
+      if (!reader.error().empty()) {
         std::cerr << "FLV parse failed: " << reader.error() << std::endl;
         return false;
     }
-    if (!haveFirstAv) {
+      if (!haveFirstAv) {
         std::cerr << "FLV contains no audio or AVC video tags" << std::endl;
         return false;
     }
-    return true;
+      return true;
+    }, tcpClient_);
 }
 
 bool RtmpClient::waitPublishStart()
