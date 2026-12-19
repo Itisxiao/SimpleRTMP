@@ -189,16 +189,16 @@ public:
     static bool skipValue(const std::vector<uint8_t>& data, size_t& pos, uint8_t marker) {
         size_t bytes = 0;
         switch (marker) {
-            case 0x00: bytes = 8; break; // Number
-            case 0x01: bytes = 1; break; // Boolean
+            case 0x00: bytes = 9; break; // Number
+            case 0x01: bytes = 2; break; // Boolean
             case 0x02: {
                 if (data.size() - pos < 3) return false;
                 size_t length = (static_cast<size_t>(data[pos + 1]) << 8) | data[pos + 2];
                 bytes = 3 + length;
                 break;
             }
-            case 0x05: case 0x06: break; // Null / Undefined
-            case 0x0B: bytes = 10; break; // Date
+            case 0x05: case 0x06: bytes = 1; break; // Null / Undefined
+            case 0x0B: bytes = 11; break; // Date
             default: return false;
         }
         if (data.size() - pos < bytes) return false;

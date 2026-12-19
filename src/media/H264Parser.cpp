@@ -147,6 +147,37 @@ bool H264Parser::parseSps(const std::vector<uint8_t> &nalu, H264SpsInfo &out)
     return false;
   uint32_t subW = (chroma == 3 ? 1 : 2), subH = (chroma == 1 ? 2 : 1);
   uint32_t cropX = chroma == 0 ? 1 : subW, cropY = (chroma == 0 ? 2 : subH) * (2 - frameOnly);
+  // Read the initial VUI fields through timing_info, when present.
+  uint32_t vui = 0, flag = 0, value = 0;
+  out.fpsNum = 0;
+  out.fpsDen = 1;
+  if (!b.bit(vui)) return false;
+  if (vui) {
+    if (!b.bit(flag)) return false;
+    if (flag) {
+      if (!b.bits(8, value)) return false;
+      if (value == 255 && (!b.bits(16, value) || !b.bits(16, value))) return false;
+    }
+    if (!b.bit(flag)) return false;
+    if (flag && !b.bit(value)) return false;
+    if (!b.bit(flag)) return false;
+    if (flag) {
+      uint32_t colour;
+      if (!b.bits(3, value) || !b.bit(value) || !b.bit(colour)) return false;
+      if (colour && (!b.bits(8, value) || !b.bits(8, value) || !b.bits(8, value))) return false;
+    }
+    if (!b.bit(flag)) return false;
+    if (flag && (!b.ue(value) || !b.ue(value))) return false;
+    if (!b.bit(flag)) return false;
+    if (flag) {
+      uint32_t units, scale, fixed;
+      if (!b.bits(32, units) || !b.bits(32, scale) || !b.bit(fixed)) return false;
+      if (units && scale && units <= 0x7fffffffU) {
+        out.fpsNum = scale;
+        out.fpsDen = units * 2;
+      }
+    }
+  }
   out.width = (w + 1) * 16 - (l + r) * cropX;
   out.height = (2 - frameOnly) * (h + 1) * 16 - (t + bt) * cropY;
   out.profile = profile;

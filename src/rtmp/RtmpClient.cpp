@@ -110,8 +110,11 @@ bool runMediaPipeline(const std::function<bool(const std::function<bool(Outgoing
 bool RtmpClient::connect(
     const std::string &host,
     int port,
-    const std::string &streamName)
+    const std::string &streamName,
+    const std::string &app)
 {
+    app_ = app;
+    tcUrl_ = "rtmp://" + host + ":" + std::to_string(port) + "/" + app;
     // 1. 建立 TCP 连接
     if (!tcpClient_.connectTo(host, port))
     {
@@ -153,7 +156,7 @@ bool RtmpClient::createStreamAndPublish(const std::string &streamName)
     return waitPublishStart();
 }
 
-bool RtmpClient::publishH264File(const std::string &path)
+bool RtmpClient::publishH264File(const std::string &path, uint32_t fpsNum, uint32_t fpsDen)
 {
     return runMediaPipeline([&](const auto& enqueue, const auto& keepRunning) {
         H264Reader reader;
@@ -163,13 +166,13 @@ bool RtmpClient::publishH264File(const std::string &path)
         }
         AvcPacketizer packetizer;
         std::vector<uint8_t> nalu, sps, pps;
-        std::vector<std::vector<uint8_t>> nalus;
-        while (reader.readNext(nalu)) {
+        while ((sps.empty() || pps.empty()) && reader.readNext(nalu)) {
             const uint8_t type = nalu[0] & 0x1f;
             if (type == 7) sps = nalu;
             else if (type == 8) pps = nalu;
-            nalus.push_back(nalu);
         }
+        if (reader.hasError()) return false;
+        reader.rewind();
         if (!packetizer.setConfiguration(sps, pps)) {
             std::cerr << "H264 stream is missing valid SPS/PPS" << std::endl;
             return false;
@@ -183,25 +186,49 @@ bool RtmpClient::publishH264File(const std::string &path)
                                  timestamp, true};
         };
         if (!enqueue(makeItem(packetizer.sequenceHeader(), 0))) return false;
-        bool sentFrame = false;
-        uint32_t timestamp = 0;
+        uint32_t rateNum = fpsNum ? fpsNum : (info.fpsNum ? info.fpsNum : 25);
+        uint32_t rateDen = fpsNum ? fpsDen : (info.fpsNum ? info.fpsDen : 1);
+        if (!rateDen) return false;
+        std::cout << "Frame rate: " << rateNum << "/" << rateDen << std::endl;
+        uint64_t frameIndex = 0;
         while (keepRunning()) {
-            sentFrame = false;
-            for (const auto& item : nalus) {
+            bool sentFrame = false;
+            bool keyFrame = false;
+            std::vector<std::vector<uint8_t>> frame;
+            auto flush = [&]() {
+                if (frame.empty()) return true;
+                uint64_t ms = (frameIndex * 1000ULL * rateDen) / rateNum;
+                if (ms > UINT32_MAX) return false;
+                if (!enqueue(makeItem(packetizer.framePacket(frame, keyFrame), static_cast<uint32_t>(ms))))
+                    return false;
+                ++frameIndex;
+                sentFrame = true;
+                frame.clear();
+                keyFrame = false;
+                return true;
+            };
+            while (reader.readNext(nalu)) {
                 if (!keepRunning()) return false;
-                const uint8_t type = item[0] & 0x1f;
-                if (type == 7 || type == 8 || type == 9 || type == 12) continue;
-                if (type >= 1 && type <= 5) {
-                    if (!enqueue(makeItem(packetizer.naluPacket(item, type == 5), timestamp)))
-                        return false;
-                    sentFrame = true;
-                    timestamp += 40;
+                uint8_t type = nalu[0] & 0x1f;
+                // AUD and parameter sets delimit access units.
+                if (type == 9 || type == 7 || type == 8) {
+                    if (!flush()) return false;
+                    continue;
                 }
+                if (type < 1 || type > 5) continue;
+                // first_mb_in_slice is the first unsigned Exp-Golomb field.
+                // Its code is '1' when the slice starts at macroblock zero.
+                if (nalu.size() < 2) return false;
+                if ((nalu[1] & 0x80) && !flush()) return false;
+                keyFrame = keyFrame || type == 5;
+                frame.push_back(nalu);
             }
+            if (reader.hasError() || !flush()) return false;
             if (!sentFrame) {
                 std::cerr << "H264 file contains no video frames" << std::endl;
                 return false;
             }
+            reader.rewind();
         }
         return true;
     }, tcpClient_);
@@ -362,7 +389,7 @@ bool RtmpClient::sendConnect()
         return false;
     }
 
-    auto body = RtmpCommand::createConnectCommand();
+    auto body = RtmpCommand::createConnectCommand(app_, tcUrl_);
 
     auto packet = RtmpMessageBuilder::makeCommand(body);
 
@@ -457,31 +484,22 @@ bool RtmpClient::waitConnectResult()
                 // Servers commonly return either null + info object, or one
                 // or more info objects directly (SRS includes an extra object).
                 size_t resultPos = pos;
-                if (resultPos < message.body.size() &&
-                    (message.body[resultPos] == 0x05 || message.body[resultPos] == 0x06))
-                {
-                    ++resultPos;
-                }
-                while (resultPos < message.body.size())
-                {
-                    if (Amf0::readObjectStringProperty(
-                            message.body, resultPos, "code", code))
-                    {
+                while (resultPos < message.body.size()) {
+                    const auto marker = message.body[resultPos];
+                    if (marker == 0x05 || marker == 0x06) {
+                        ++resultPos;
+                        continue;
+                    }
+                    if (marker != 0x03 && marker != 0x08) break;
+                    size_t next = resultPos;
+                    if (Amf0::readObjectStringProperty(message.body, next, "code", code)) {
                         foundCode = true;
                         break;
                     }
-                    // Skip any preceding AMF0 object lacking "code" by locating
-                    // the next top-level object after its terminator.
-                    while (resultPos + 2 < message.body.size() &&
-                           !(message.body[resultPos] == 0x00 &&
-                             message.body[resultPos + 1] == 0x00 &&
-                             message.body[resultPos + 2] == 0x09))
-                    {
-                        ++resultPos;
-                    }
-                    if (resultPos + 3 >= message.body.size())
-                        break;
-                    resultPos += 3;
+                    // The reader advances past the object terminator on a miss.
+                    // Continue at the next top-level value.
+                    if (next <= resultPos) break;
+                    resultPos = next;
                 }
                 if (foundCode)
                 {

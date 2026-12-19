@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -8,7 +9,9 @@ public:
     bool open(const std::string& path);
     bool readNext(std::vector<uint8_t>& nalu);
     void rewind();
+    bool hasError() const { return error_; }
 private:
-    std::vector<uint8_t> bytes_;
-    size_t cursor_ = 0;
+    std::ifstream stream_;
+    bool prefixReady_ = false;
+    bool error_ = false;
 };

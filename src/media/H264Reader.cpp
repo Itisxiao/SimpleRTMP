@@ -1,48 +1,62 @@
 #include "H264Reader.h"
-#include <fstream>
 
-namespace
+bool H264Reader::open(const std::string& path)
 {
-    size_t startCodeAt(const std::vector<uint8_t> &b, size_t p)
-    {
-        if (p + 3 <= b.size() && b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 1)
-            return 3;
-        if (p + 4 <= b.size() && b[p] == 0 && b[p + 1] == 0 && b[p + 2] == 0 && b[p + 3] == 1)
-            return 4;
-        return 0;
-    }
+    stream_.close();
+    stream_.clear();
+    stream_.open(path, std::ios::binary);
+    prefixReady_ = false;
+    error_ = false;
+    return stream_.is_open();
 }
-bool H264Reader::open(const std::string &path)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return false;
-    bytes_.assign(std::istreambuf_iterator<char>(in), {});
-    cursor_ = 0;
-    return !bytes_.empty();
-}
-bool H264Reader::readNext(std::vector<uint8_t> &nalu)
+
+bool H264Reader::readNext(std::vector<uint8_t>& nalu)
 {
     nalu.clear();
-    size_t begin = cursor_;
-    while (begin < bytes_.size() && !startCodeAt(bytes_, begin))
-        ++begin;
-    if (begin == bytes_.size())
-    {
-        cursor_ = begin;
-        return false;
+    if (!stream_.is_open()) return false;
+    while (true) {
+        size_t zeros = 0;
+        char ch;
+        if (!prefixReady_) {
+            while (stream_.get(ch)) {
+                auto byte = static_cast<uint8_t>(ch);
+                if (byte == 0) ++zeros;
+                else {
+                    if (byte == 1 && zeros >= 2) {
+                        prefixReady_ = true;
+                        break;
+                    }
+                    zeros = 0;
+                }
+            }
+            if (!prefixReady_) {
+                error_ = stream_.bad();
+                return false;
+            }
+        }
+        prefixReady_ = false;
+        zeros = 0;
+        while (stream_.get(ch)) {
+            auto byte = static_cast<uint8_t>(ch);
+            if (byte == 0) { ++zeros; continue; }
+            if (byte == 1 && zeros >= 2) {
+                prefixReady_ = true;
+                break;
+            }
+            nalu.insert(nalu.end(), zeros, 0);
+            zeros = 0;
+            nalu.push_back(byte);
+        }
+        error_ = stream_.bad();
+        if (!nalu.empty()) return true;
+        if (!prefixReady_) return false;
     }
-    begin += startCodeAt(bytes_, begin);
-    size_t end = begin;
-    while (end < bytes_.size() && !startCodeAt(bytes_, end))
-        ++end;
-    while (end > begin && bytes_[end - 1] == 0)
-        --end;
-    nalu.assign(bytes_.begin() + begin, bytes_.begin() + end);
-    cursor_ = end;
-    // Skip Annex B zero_byte/trailing_zero_8bits before the next prefix.
-    while (cursor_ < bytes_.size() && bytes_[cursor_] == 0 && !startCodeAt(bytes_, cursor_))
-        ++cursor_;
-    return !nalu.empty();
 }
-void H264Reader::rewind() { cursor_ = 0; }
+
+void H264Reader::rewind()
+{
+    stream_.clear();
+    stream_.seekg(0);
+    prefixReady_ = false;
+    error_ = !stream_;
+}

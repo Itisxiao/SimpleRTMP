@@ -2,7 +2,7 @@
 #include "Amf0.h"
 #include "RtmpCommand.h"
 
-Amf0::Buffer RtmpCommand::createConnectCommand() {
+Amf0::Buffer RtmpCommand::createConnectCommand(const std::string& app, const std::string& tcUrl) {
 
     Amf0::Buffer body;
 
@@ -16,13 +16,13 @@ Amf0::Buffer RtmpCommand::createConnectCommand() {
     body.push_back(0x03);
 
     Amf0::writePropertyName(body, "app");
-    Amf0::writeString(body, "live");
+    Amf0::writeString(body, app);
 
     Amf0::writePropertyName(body, "flashVer");
     Amf0::writeString(body, "FMLE/3.0");
 
     Amf0::writePropertyName(body, "tcUrl");
-    Amf0::writeString(body, "rtmp://127.0.0.1/live");
+    Amf0::writeString(body, tcUrl);
 
     Amf0::writePropertyName(body, "fpad");
     Amf0::writeBoolean(body, false);

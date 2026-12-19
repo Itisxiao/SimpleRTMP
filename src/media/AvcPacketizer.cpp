@@ -35,3 +35,19 @@ std::vector<uint8_t> AvcPacketizer::naluPacket(const std::vector<uint8_t> &nalu,
     o.insert(o.end(), nalu.begin(), nalu.end());
     return o;
 }
+
+std::vector<uint8_t> AvcPacketizer::framePacket(const std::vector<std::vector<uint8_t>>& nalus, bool keyFrame) const
+{
+    if (nalus.empty()) return {};
+    std::vector<uint8_t> out = {static_cast<uint8_t>(keyFrame ? 0x17 : 0x27), 1, 0, 0, 0};
+    for (const auto& nalu : nalus) {
+        if (nalu.empty() || nalu.size() > 0xffffffffU) return {};
+        uint32_t size = static_cast<uint32_t>(nalu.size());
+        out.push_back(size >> 24);
+        out.push_back(size >> 16);
+        out.push_back(size >> 8);
+        out.push_back(size);
+        out.insert(out.end(), nalu.begin(), nalu.end());
+    }
+    return out;
+}
